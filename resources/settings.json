@@ -1,8 +1,14 @@
 {
-  "target_language": "hi",
+  "target_language": "ml",
   "hotkey": "ctrl+shift+t",
   "theme": "dark",
   "tesseract_path": "C:\\Program Files\\Tesseract-OCR\\tesseract.exe",
   "use_ai_translation": true,
-  "gemini_api_key": "AIzaSyAUgDXbYgo-g6YjtL0-hXEewjoGPXFRRN8"
+  "gemini_api_key": "AIzaSyAUgDXbYgo-g6YjtL0-hXEewjoGPXFRRN8",
+  "ai_context_size": 3,
+  "show_original_text": true,
+  "show_caption_history": false,
+  "sentence_completion_delay": 0.5,
+  "ai_translation_mode": "natural",
+  "whisper_model_size": "base"
 }

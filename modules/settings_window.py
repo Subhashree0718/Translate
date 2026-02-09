@@ -97,6 +97,42 @@ class SettingsWindow(QWidget):
         tesseract_layout.addWidget(install_label)
         layout.addLayout(tesseract_layout)
         
+        # Whisper Model Selection (for video translation accuracy)
+        whisper_layout = QVBoxLayout()
+        whisper_label = QLabel("Whisper Model (Video Translation Accuracy):")
+        whisper_label.setFont(QFont("Segoe UI", 10, QFont.Bold))
+        whisper_layout.addWidget(whisper_label)
+        
+        self.whisper_model_combo = QComboBox()
+        
+        # Import model info from config
+        from config import WHISPER_MODELS
+        
+        # Add models with detailed descriptions
+        for model_key, model_info in WHISPER_MODELS.items():
+            display_text = f"{model_info['name']} - {model_info['accuracy']} | {model_info['speed']} | {model_info['size']}"
+            self.whisper_model_combo.addItem(display_text, model_key)
+        
+        # Set current model
+        current_model = self.settings_manager.get('whisper_model_size', 'small')
+        model_index = self.whisper_model_combo.findData(current_model)
+        if model_index >= 0:
+            self.whisper_model_combo.setCurrentIndex(model_index)
+        
+        # Connect to show description
+        self.whisper_model_combo.currentIndexChanged.connect(self.update_whisper_description)
+        
+        whisper_layout.addWidget(self.whisper_model_combo)
+        
+        # Description label
+        self.whisper_description = QLabel()
+        self.whisper_description.setStyleSheet("color: #aaaaaa; font-size: 9pt;")
+        self.whisper_description.setWordWrap(True)
+        self.update_whisper_description()  # Set initial description
+        whisper_layout.addWidget(self.whisper_description)
+        
+        layout.addLayout(whisper_layout)
+        
         # Spacer
         layout.addStretch()
         
@@ -161,6 +197,17 @@ class SettingsWindow(QWidget):
             }
         """)
     
+    def update_whisper_description(self):
+        """Update the Whisper model description based on selected model"""
+        from config import WHISPER_MODELS
+        
+        selected_key = self.whisper_model_combo.currentData()
+        if selected_key and selected_key in WHISPER_MODELS:
+            model_info = WHISPER_MODELS[selected_key]
+            self.whisper_description.setText(
+                f"ℹ️ {model_info['description']}"
+            )
+    
     def browse_tesseract(self):
         """Browse for Tesseract executable"""
         file_path, _ = QFileDialog.getOpenFileName(
@@ -179,6 +226,7 @@ class SettingsWindow(QWidget):
         target_lang = self.language_combo.currentData()
         hotkey = self.hotkey_input.text().strip()
         tesseract_path = self.tesseract_path_input.text().strip()
+        whisper_model = self.whisper_model_combo.currentData()
         
         # Validate
         if not hotkey:
@@ -199,15 +247,22 @@ class SettingsWindow(QWidget):
         self.settings_manager.set_target_language(target_lang)
         self.settings_manager.set_hotkey(hotkey)
         self.settings_manager.set_tesseract_path(tesseract_path)
+        self.settings_manager.set('whisper_model_size', whisper_model)
         
         # Emit signal
         self.settings_saved.emit()
         
-        # Show confirmation
+        # Show confirmation with model info
+        from config import WHISPER_MODELS
+        model_name = WHISPER_MODELS.get(whisper_model, {}).get('name', whisper_model)
+        
         QMessageBox.information(
             self,
             "Settings Saved",
-            "Settings have been saved successfully!\n\nRestart the application for hotkey changes to take effect."
+            f"Settings have been saved successfully!\n\n"
+            f"Whisper Model: {model_name}\n"
+            f"Note: Model will download on first use if not cached.\n\n"
+            f"Restart live captions for changes to take effect."
         )
         
         self.close()

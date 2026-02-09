@@ -20,7 +20,54 @@ DEFAULT_SETTINGS = {
     "theme": "dark",
     "tesseract_path": r"C:\Program Files\Tesseract-OCR\tesseract.exe",
     "use_ai_translation": True,  # Use AI for natural translation
-    "gemini_api_key": ""  # User can add their Gemini API key (optional)
+    "gemini_api_key": "",  # User can add their Gemini API key (optional)
+    
+    # Advanced Video Translation Settings
+    "ai_context_size": 3,              # Number of previous sentences to remember
+    "show_original_text": True,        # Show both original and translation
+    "show_caption_history": False,     # Show scrollable history
+    "sentence_completion_delay": 0.5,  # Wait time before declaring sentence complete
+    "ai_translation_mode": "natural",  # "natural" for contextual AI or "literal" for word-by-word
+    "whisper_model_size": "base"       # Whisper model: "tiny", "base", "small", "medium", "large" (base = faster for real-time)
+}
+
+# Whisper Model Information
+WHISPER_MODELS = {
+    "tiny": {
+        "name": "Tiny",
+        "size": "~75 MB",
+        "accuracy": "Good",
+        "speed": "Fastest (Real-time)",
+        "description": "Fastest model, suitable for quick translations with acceptable accuracy"
+    },
+    "base": {
+        "name": "Base", 
+        "size": "~150 MB",
+        "accuracy": "Better",
+        "speed": "Very Fast",
+        "description": "Good balance of speed and accuracy for most use cases"
+    },
+    "small": {
+        "name": "Small",
+        "size": "~500 MB", 
+        "accuracy": "Much Better (Recommended)",
+        "speed": "Fast",
+        "description": "Recommended for best accuracy while maintaining good speed"
+    },
+    "medium": {
+        "name": "Medium",
+        "size": "~1.5 GB",
+        "accuracy": "Excellent",
+        "speed": "Moderate",
+        "description": "Very high accuracy, slower processing, needs good GPU/CPU"
+    },
+    "large": {
+        "name": "Large",
+        "size": "~3 GB",
+        "accuracy": "Best Possible",
+        "speed": "Slow",
+        "description": "Maximum accuracy, very slow, requires powerful GPU"
+    }
 }
 
 # Supported Languages (ISO 639-1 codes)

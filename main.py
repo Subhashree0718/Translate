@@ -203,6 +203,12 @@ class ScreenTranslatorApp(QObject):
         tesseract_path = self.settings_manager.get_tesseract_path()
         self.ocr_engine = OCREngine(tesseract_path)
         
+        # Update video translation target language if active
+        if self.video_translation:
+            new_target_lang = self.settings_manager.get_target_language()
+            self.video_translation.set_target_language(new_target_lang)
+            print(f"[INFO] Video translation target language updated to: {new_target_lang}")
+        
         # Update hotkey
         hotkey = self.settings_manager.get_hotkey()
         formatted_hotkey = self.format_hotkey(hotkey)
@@ -213,11 +219,23 @@ class ScreenTranslatorApp(QObject):
     @pyqtSlot(str, str)
     def on_caption_ready(self, original_text, translated_text):
         """Handle new caption from video translation"""
-        # Show translated caption
+        # Show translated caption with original text
         if self.caption_window:
-            self.caption_window.update_caption(translated_text)
-            if not self.caption_window.isVisible():
-                self.caption_window.show_caption(translated_text, duration=0)  # 0 = stay visible
+            # Update or show caption with both texts
+            if self.caption_window.isVisible():
+                self.caption_window.show_caption(
+                    translated_text, 
+                    duration=0,  # Stay visible indefinitely
+                    fade_in=True,
+                    original_text=original_text
+                )
+            else:
+                self.caption_window.show_caption(
+                    translated_text, 
+                    duration=0,
+                    fade_in=True,
+                    original_text=original_text
+                )
     
     @pyqtSlot(str)
     def on_video_error(self, error_message):

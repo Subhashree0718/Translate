@@ -116,7 +116,7 @@ class TranslationService:
         # All attempts failed
         return False, ERROR_TRANSLATION_FAILED
     
-    def translate_with_detection(self, text, target_lang='en'):
+    def translate_with_detection(self, text, target_lang='en', context=None):
         """
         Detect language and translate in one call
         Uses AI translation if enabled, otherwise basic translation
@@ -125,6 +125,7 @@ class TranslationService:
         Args:
             text: Text to translate
             target_lang: Target language code
+            context: Optional conversation context for AI translation
         
         Returns:
             tuple: (success: bool, result: dict or error: str)
@@ -132,7 +133,7 @@ class TranslationService:
         # Try AI translation if enabled
         if self.use_ai and self.ai_translator:
             print("[INFO] Attempting AI translation (context-aware)")
-            success, result = self.ai_translator.translate_with_context(text, target_lang)
+            success, result = self.ai_translator.translate_with_context(text, target_lang, context)
             
             # If AI succeeds, return it
             if success:

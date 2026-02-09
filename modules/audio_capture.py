@@ -23,6 +23,11 @@ class AudioCapture:
         self.audio_queue = queue.Queue()
         self.stream = None
         
+        # Audio monitoring
+        self.current_level = 0.0
+        self.peak_level = 0.0
+        self.monitoring_enabled = True
+        
     def list_devices(self):
         """List all available audio devices"""
         print("\n=== Available Audio Devices ===")
@@ -34,34 +39,53 @@ class AudioCapture:
             print(f"   Default Sample Rate: {device['default_samplerate']}")
         return devices
     
-    def get_loopback_device(self):
+    def find_wasapi_loopback_device(self):
         """
-        Find the best available audio input device
-        Tries to find WASAPI loopback, then falls back to default input
+        Find a WASAPI loopback device (captures system audio)
+        This works with VB-Cable or searches for default speakers
         Returns device index or None
         """
-        devices = sd.query_devices()
-        
-        # Try to find enabled loopback devices
-        candidates = []
-        
-        for i, device in enumerate(devices):
-            name = device['name'].lower()
-            max_input = device['max_input_channels']
+        try:
+            devices = sd.query_devices()
+            host_apis = sd.query_hostapis()
             
-            # Check if device has input channels
-            if max_input > 0:
-                # Prioritize loopback devices
-                if any(keyword in name for keyword in ['stereo mix', 'wave out', 'what u hear', 'loopback']):
-                    candidates.append((i, device, 'loopback'))
-                elif 'microphone' not in name:  # Also consider other non-microphone inputs
-                    candidates.append((i, device, 'input'))
-        
-        # Try loopback devices first
-        for idx, device, device_type in candidates:
-            if device_type == 'loopback':
+            # Find WASAPI host API
+            wasapi_info = None
+            for i, api in enumerate(host_apis):
+                if 'WASAPI' in api['name']:
+                    wasapi_info = (i, api)
+                    break
+            
+            if not wasapi_info:
+                print("[WARN] WASAPI not found, trying alternative methods...")
+                return self._find_loopback_fallback()
+            
+            wasapi_index, wasapi_api = wasapi_info
+            print(f"[OK] Found WASAPI host API: {wasapi_api['name']}")
+            
+            # Look for loopback-capable devices
+            # Priority: VB-Cable Output > Stereo Mix > Default Speakers
+            candidates = []
+            
+            for i, device in enumerate(devices):
+                # Only consider WASAPI devices with input channels
+                if device['hostapi'] == wasapi_index and device['max_input_channels'] > 0:
+                    name_lower = device['name'].lower()
+                    
+                    # Check for known loopback devices
+                    if 'cable output' in name_lower or 'cable input' in name_lower:
+                        candidates.append((0, i, device))  # Highest priority
+                    elif 'stereo mix' in name_lower or 'wave out' in name_lower:
+                        candidates.append((1, i, device))  # Medium priority
+                    elif 'speakers' in name_lower or 'headphones' in name_lower:
+                        candidates.append((2, i, device))  # Lower priority
+            
+            # Sort by priority and try each device
+            candidates.sort(key=lambda x: x[0])
+            
+            for priority, idx, device in candidates:
                 try:
-                    # Test if device can be opened
+                    # Test device
                     test_stream = sd.InputStream(
                         device=idx,
                         channels=1,
@@ -69,30 +93,53 @@ class AudioCapture:
                         blocksize=1024
                     )
                     test_stream.close()
-                    print(f"[OK] Using loopback device: {device['name']}")
+                    print(f"[OK] Using WASAPI loopback device: {device['name']}")
                     return idx
                 except Exception as e:
-                    print(f"[WARN] Can't use {device['name']}: {e}")
+                    print(f"[WARN] Cannot use {device['name']}: {e}")
                     continue
+            
+            # If no device worked, try fallback
+            return self._find_loopback_fallback()
+            
+        except Exception as e:
+            print(f"[ERROR] Error finding WASAPI device: {e}")
+            return self._find_loopback_fallback()
+    
+    def _find_loopback_fallback(self):
+        """Fallback method to find any loopback device"""
+        devices = sd.query_devices()
         
-        # If no loopback works, try default input
-        try:
-            default_input = sd.default.device[0]
-            if default_input is not None:
-                device = devices[default_input]
-                print(f"[INFO] Using default input device: {device['name']}")
-                print("[INFO] Note: This will capture microphone, not system audio")
-                return default_input
-        except:
-            pass
+        for i, device in enumerate(devices):
+            if device['max_input_channels'] > 0:
+                name_lower = device['name'].lower()
+                # Look for any loopback indicator
+                if any(kw in name_lower for kw in ['cable', 'stereo mix', 'wave out', 'what u hear', 'loopback']):
+                    try:
+                        test_stream = sd.InputStream(device=i, channels=1, samplerate=self.sample_rate, blocksize=1024)
+                        test_stream.close()
+                        print(f"[OK] Using fallback loopback device: {device['name']}")
+                        return i
+                    except:
+                        continue
         
-        print("[ERROR] No suitable audio device found")
+        print("[ERROR] No loopback device found!")
+        print("[ERROR] Please ensure:")
+        print("[ERROR]   1. VB-Cable is installed and set as default playback device")
+        print("[ERROR]   2. OR Stereo Mix is enabled in Windows Sound settings")
         return None
     
     def audio_callback(self, indata, frames, time, status):
-        """Callback function for audio stream"""
+        """Callback function for audio stream with level monitoring"""
         if status:
             print(f"[WARN] Audio callback status: {status}")
+        
+        # Monitor audio levels
+        if self.monitoring_enabled:
+            audio_level = np.sqrt(np.mean(indata ** 2))
+            self.current_level = float(audio_level)
+            if audio_level > self.peak_level:
+                self.peak_level = float(audio_level)
         
         # Add audio data to queue
         self.audio_queue.put(indata.copy())
@@ -109,8 +156,14 @@ class AudioCapture:
             return False
         
         try:
-            # Get loopback device
-            device = self.get_loopback_device()
+            # Find WASAPI loopback device
+            device = self.find_wasapi_loopback_device()
+            
+            if device is None:
+                print("[ERROR] Cannot start audio recording - no loopback device available")
+                return False
+            
+            print(f"[OK] Starting system audio capture...")
             
             # Start audio stream
             self.stream = sd.InputStream(
@@ -118,12 +171,13 @@ class AudioCapture:
                 channels=self.channels,
                 samplerate=self.sample_rate,
                 callback=self.audio_callback,
-                blocksize=int(self.sample_rate * 0.5)  # 0.5 second chunks
+                blocksize=int(self.sample_rate * 0.25)  # 0.25 second chunks
             )
             
             self.stream.start()
             self.is_recording = True
-            print(f"[OK] Started audio recording at {self.sample_rate}Hz")
+            print(f"[OK] Recording system audio at {self.sample_rate}Hz")
+            print(f"[OK] Capturing: YouTube, VLC, Meet, and all system audio")
             
             # Start processing thread if callback provided
             if callback:
@@ -138,6 +192,8 @@ class AudioCapture:
             
         except Exception as e:
             print(f"[ERROR] Failed to start audio recording: {e}")
+            import traceback
+            traceback.print_exc()
             return False
     
     def _process_audio(self, callback):
@@ -194,3 +250,16 @@ class AudioCapture:
             return self.audio_queue.get(timeout=timeout)
         except queue.Empty:
             return None
+    
+    def get_audio_level(self):
+        """
+        Get current audio level (RMS)
+        
+        Returns:
+            tuple: (current_level, peak_level)
+        """
+        return self.current_level, self.peak_level
+    
+    def reset_peak_level(self):
+        """Reset the peak level counter"""
+        self.peak_level = 0.0

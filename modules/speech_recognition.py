@@ -1,9 +1,17 @@
 """
 Speech Recognition Module - Convert audio to text using Whisper
+Enhanced with Voice Activity Detection (VAD) for better performance
 """
 import whisper
 import numpy as np
 import torch
+import struct
+try:
+    import webrtcvad
+    VAD_AVAILABLE = True
+except ImportError:
+    VAD_AVAILABLE = False
+    print("[WARN] webrtcvad not available, VAD disabled")
 
 
 class SpeechRecognizer:
@@ -76,9 +84,23 @@ class SpeechRecognizer:
             
             result = self.model.transcribe(audio_data, **options)
             
+            text = result['text'].strip()
+            language = result.get('language', 'unknown')
+            
+            # Analyze sentence completion
+            has_punctuation = any(punct in text for punct in ['.', '!', '?', '।', '。'])
+            
+            # Simple heuristic: consider it complete if it has punctuation or is reasonably long
+            word_count = len(text.split())
+            is_complete_sentence = has_punctuation or word_count >= 5
+            
             return {
-                'text': result['text'].strip(),
-                'language': result.get('language', 'unknown')
+                'text': text,
+                'language': language,
+                'confidence': 1.0,  # Whisper doesn't provide word-level confidence
+                'is_complete_sentence': is_complete_sentence,
+                'has_punctuation': has_punctuation,
+                'word_count': word_count
             }
             
         except Exception as e:
@@ -114,15 +136,34 @@ class SpeechRecognizer:
 
 class RealtimeSpeechRecognizer:
     """
-    Real-time speech recognition with buffer management
+    Real-time speech recognition with buffer management and VAD
+    Optimized for low latency with Voice Activity Detection
     """
     def __init__(self, model_size='tiny', language=None):
         self.recognizer = SpeechRecognizer(model_size, language)
         self.audio_buffer = []
         self.buffer_duration = 0
-        self.min_buffer_duration = 2.0  # Transcribe every 2 seconds
-        self.max_buffer_duration = 5.0  # Maximum 5 seconds buffer
+        self.min_buffer_duration = 1.0  # Minimum speech duration before processing
+        self.max_buffer_duration = 5.0  # Maximum buffer to prevent memory issues
         self.sample_rate = 16000
+        
+        # Voice Activity Detection
+        self.vad = None
+        self.use_vad = VAD_AVAILABLE
+        if self.use_vad:
+            self.vad = webrtcvad.Vad(2)  # Aggressiveness 0-3, 2 is balanced
+            print("[OK] Voice Activity Detection enabled")
+        else:
+            print("[INFO] VAD not available, using energy-based detection")
+        
+        # Speech detection state
+        self.speech_frames = []
+        self.silence_frames = 0
+        self.max_silence_frames = 10  # ~0.5 seconds of silence ends speech
+        self.is_speaking = False
+        
+        # Energy-based detection (fallback)
+        self.energy_threshold = 0.01  # Adjust based on testing
         
     def load_model(self):
         """Load the Whisper model"""
@@ -130,41 +171,138 @@ class RealtimeSpeechRecognizer:
     
     def add_audio(self, audio_chunk):
         """
-        Add audio chunk to buffer
+        Add audio chunk to buffer with Voice Activity Detection
         
         Args:
             audio_chunk: numpy array of audio samples
             
         Returns:
-            Transcription result if buffer is ready, None otherwise
+            Transcription result if speech is complete, None otherwise
         """
         # Flatten the audio chunk if it's 2D (stereo)
         if audio_chunk.ndim > 1:
             audio_chunk = audio_chunk.flatten()
         
-        # Add to buffer
-        self.audio_buffer.append(audio_chunk)
-        chunk_duration = len(audio_chunk) / self.sample_rate
-        self.buffer_duration += chunk_duration
+        # Detect if this chunk contains speech
+        is_speech = self._is_speech(audio_chunk)
         
-        # Check if we have too much audio (prevent memory overflow)
-        if self.buffer_duration >= self.max_buffer_duration:
-            print(f"[WARN] Buffer overflow, clearing old audio (buffer was {self.buffer_duration:.1f}s)")
-            # Keep only the most recent chunks
-            self.audio_buffer = self.audio_buffer[-5:]  # Keep last 5 chunks
-            self.buffer_duration = sum(len(chunk) for chunk in self.audio_buffer) / self.sample_rate
-        
-        # Check if we have enough audio to transcribe
-        if self.buffer_duration >= self.min_buffer_duration:
-            # Transcribe accumulated audio
-            result = self._transcribe_buffer()
+        if is_speech:
+            # Speech detected
+            self.speech_frames.append(audio_chunk)
+            self.silence_frames = 0
             
-            # Clear buffer after transcription
+            if not self.is_speaking:
+                self.is_speaking = True
+                print("[VAD] Speech started")
+            
+            # Check buffer size
+            total_duration = sum(len(f) for f in self.speech_frames) / self.sample_rate
+            
+            # Prevent buffer from getting too large
+            if total_duration >= self.max_buffer_duration:
+                print(f"[INFO] Buffer full ({total_duration:.1f}s), processing...")
+                result = self._process_speech_buffer()
+                return result
+                
+        else:
+            # No speech detected
+            if self.is_speaking:
+                self.silence_frames += 1
+                self.speech_frames.append(audio_chunk)  # Keep silence between words
+                
+                # End of speech detected
+                if self.silence_frames >= self.max_silence_frames:
+                    print("[VAD] Speech ended")
+                    result = self._process_speech_buffer()
+                    return result
+        
+        return None
+    
+    def _is_speech(self, audio_chunk):
+        """
+        Detect if audio chunk contains speech
+        
+        Args:
+            audio_chunk: numpy array of audio samples
+            
+        Returns:
+            bool: True if speech detected
+        """
+        if self.use_vad and self.vad:
+            try:
+                # WebRTC VAD requires 16-bit PCM at specific lengths
+                # Convert float32 [-1, 1] to int16
+                audio_int16 = (audio_chunk * 32767).astype(np.int16)
+                
+                # VAD works with frames of 10, 20, or 30ms
+                # For 16kHz, 30ms = 480 samples
+                frame_length = 480
+                
+                # Take first frame_length samples
+                if len(audio_int16) < frame_length:
+                    # Pad with zeros if too short
+                    audio_int16 = np.pad(audio_int16, (0, frame_length - len(audio_int16)))
+                
+                frame = audio_int16[:frame_length].tobytes()
+                
+                # Check if frame contains speech
+                return self.vad.is_speech(frame, self.sample_rate)
+                
+            except Exception as e:
+                # Fallback to energy-based detection
+                return self._energy_based_detection(audio_chunk)
+        else:
+            # Use energy-based detection
+            return self._energy_based_detection(audio_chunk)
+    
+    def _energy_based_detection(self, audio_chunk):
+        """
+        Simple energy-based speech detection (fallback)
+        
+        Args:
+            audio_chunk: numpy array of audio samples
+            
+        Returns:
+            bool: True if energy exceeds threshold
+        """
+        energy = np.sqrt(np.mean(audio_chunk ** 2))
+        return energy > self.energy_threshold
+    
+    def _process_speech_buffer(self):
+        """
+        Process accumulated speech frames
+        
+        Returns:
+            Transcription result or None
+        """
+        if not self.speech_frames:
+            return None
+        
+        try:
+            # Concatenate all speech frames
+            audio_data = np.concatenate(self.speech_frames)
+            duration = len(audio_data) / self.sample_rate
+            
+            print(f"[STT] Processing {duration:.1f}s of speech")
+            
+            # Only transcribe if we have meaningful audio
+            if duration < 0.3:  # Less than 300ms is likely noise
+                print("[INFO] Audio too short, skipping")
+                self.clear_buffer()
+                return None
+            
+            # Transcribe
+            result = self.recognizer.transcribe_audio(audio_data)
+            
+            # Clear buffer
             self.clear_buffer()
             
             return result
-        
-        return None
+            
+        except Exception as e:
+            print(f"[ERROR] Speech buffer processing failed: {e}")
+            self.clear_buffer()
+            return None
     
     def _transcribe_buffer(self):
         """Transcribe the current buffer"""
@@ -189,6 +327,9 @@ class RealtimeSpeechRecognizer:
             return None
     
     def clear_buffer(self):
-        """Clear the audio buffer"""
+        """Clear the audio buffer and reset speech detection state"""
         self.audio_buffer = []
         self.buffer_duration = 0
+        self.speech_frames = []
+        self.silence_frames = 0
+        self.is_speaking = False
